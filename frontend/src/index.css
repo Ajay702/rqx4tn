@@ -49,7 +49,7 @@ h1 { margin: 0; font-size: 28px; letter-spacing: -0.02em; }
 .rule, .dates { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 label { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--muted); }
 label b { color: var(--text); min-width: 32px; }
-input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; }
+input, select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 4px 6px; }
 input[type='range'] { padding: 0; width: 160px; accent-color: var(--accent); }
 
 .seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }

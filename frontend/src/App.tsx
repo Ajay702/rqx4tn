@@ -4,24 +4,41 @@ import { ByHourChart, DailyChart, EvolutionChart, ForecastChart, HistogramChart,
 import { gw, pct, shortDate, signedGw, ukDateTime } from './format'
 import { usePalette } from './theme'
 
-const DEFAULT_RULE: Rule = { mode: 'dayahead', horizon: 24, cutoff: '10:00' }
+const DEFAULT_RULE: Rule = { mode: 'dayahead', horizon: 24, cutoff: '10:00', match: 'point' }
 
-/** Fetch whenever `deps` change; keeps the previous value while loading. */
-function useFetch<T>(load: () => Promise<T>, deps: unknown[]) {
+/**
+ * Fetch whenever `deps` change; keeps the previous value while loading.
+ * A newer request aborts the one still in flight, so the server stops
+ * working on answers nobody will see and a slow old response can't win.
+ */
+function useFetch<T>(load: (signal: AbortSignal) => Promise<T>, deps: unknown[]) {
   const [data, setData] = useState<T>()
   const [error, setError] = useState<string>()
   useEffect(() => {
-    let live = true
-    load().then(
-      (d) => live && (setData(d), setError(undefined)),
-      (e: Error) => live && setError(e.message),
+    const ctrl = new AbortController()
+    load(ctrl.signal).then(
+      (d) => {
+        setData(d)
+        setError(undefined)
+      },
+      (e: Error) => {
+        if (e.name !== 'AbortError') setError(e.message)
+      },
     )
-    return () => {
-      live = false
-    }
+    return () => ctrl.abort()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, deps)
   return { data, error }
+}
+
+/** `value`, but only after it has stopped changing for `ms` (e.g. while a slider is dragged). */
+function useDebounced<T>(value: T, ms: number): T {
+  const [settled, setSettled] = useState(value)
+  useEffect(() => {
+    const id = setTimeout(() => setSettled(value), ms)
+    return () => clearTimeout(id)
+  }, [value, ms])
+  return settled
 }
 
 function Card({ title, sub, children, wide }: { title: string; sub?: ReactNode; children: ReactNode; wide?: boolean }) {
@@ -70,6 +87,14 @@ function RuleControls({ rule, onChange }: { rule: Rule; onChange: (r: Rule) => v
           <b>{rule.horizon}h</b> before delivery
         </label>
       )}
+      <label title="Forecasts are hourly, actuals half-hourly">
+        Score against
+        <select value={rule.match} aria-label="How actuals are matched to hourly forecasts"
+          onChange={(e) => onChange({ ...rule, match: e.target.value as Rule['match'] })}>
+          <option value="point">actual at the hour</option>
+          <option value="hourly">hourly mean of both half-hours</option>
+        </select>
+      </label>
     </div>
   )
 }
@@ -80,11 +105,14 @@ export default function App() {
   const [range, setRange] = useState({ start: '2026-01-12', end: '2026-01-18' })
   const [day, setDay] = useState('2026-01-15')
 
-  const meta = useFetch<Meta>(api.meta, [])
-  const series = useFetch<Series>(() => api.series(range.start, range.end, rule), [range.start, range.end, rule])
-  const metrics = useFetch<Metrics>(() => api.metrics(rule), [rule])
-  const curve = useFetch<HorizonRow[]>(api.horizonCurve, [])
-  const evolution = useFetch<Evolution>(() => api.evolution(day), [day])
+  // Controls update instantly; requests wait until the slider settles.
+  const q = useDebounced(rule, 250)
+
+  const meta = useFetch<Meta>((sig) => api.meta(sig), [])
+  const series = useFetch<Series>((sig) => api.series(range.start, range.end, q, sig), [range.start, range.end, q])
+  const metrics = useFetch<Metrics>((sig) => api.metrics(q, sig), [q])
+  const curve = useFetch<HorizonRow[]>((sig) => api.horizonCurve(q.match, sig), [q.match])
+  const evolution = useFetch<Evolution>((sig) => api.evolution(day, sig), [day])
 
   const s = metrics.data?.summary
   const error = meta.error ?? series.error ?? metrics.error ?? curve.error ?? evolution.error

@@ -1,11 +1,14 @@
 // Typed client for the FastAPI backend.
 
 export type Mode = 'dayahead' | 'horizon'
+/** point: score hour T against the T half-hour only; hourly: against the mean of T and T+30min. */
+export type Match = 'point' | 'hourly'
 
 export interface Rule {
   mode: Mode
   horizon: number // hours, used in horizon mode
   cutoff: string // HH:MM UK local time on D-1, used in day-ahead mode
+  match: Match
 }
 
 export interface Meta {
@@ -75,19 +78,20 @@ export interface Evolution {
   actuals: Point[]
 }
 
-async function get<T>(path: string, params: Record<string, string | number> = {}): Promise<T> {
+async function get<T>(path: string, params: Record<string, string | number> = {}, signal?: AbortSignal): Promise<T> {
   const qs = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]))
-  const res = await fetch(`/api/${path}${qs.size ? `?${qs}` : ''}`)
+  const res = await fetch(`/api/${path}${qs.size ? `?${qs}` : ''}`, { signal })
   if (!res.ok) throw new Error(`${path}: ${res.status} ${await res.text()}`)
   return res.json() as Promise<T>
 }
 
-const ruleParams = (r: Rule) => ({ mode: r.mode, horizon: r.horizon, cutoff: r.cutoff })
+const ruleParams = (r: Rule) => ({ mode: r.mode, horizon: r.horizon, cutoff: r.cutoff, match: r.match })
 
 export const api = {
-  meta: () => get<Meta>('meta'),
-  series: (start: string, end: string, rule: Rule) => get<Series>('series', { start, end, ...ruleParams(rule) }),
-  metrics: (rule: Rule) => get<Metrics>('metrics', ruleParams(rule)),
-  horizonCurve: () => get<HorizonRow[]>('horizon-curve'),
-  evolution: (day: string) => get<Evolution>('evolution', { day }),
+  meta: (signal?: AbortSignal) => get<Meta>('meta', {}, signal),
+  series: (start: string, end: string, rule: Rule, signal?: AbortSignal) =>
+    get<Series>('series', { start, end, ...ruleParams(rule) }, signal),
+  metrics: (rule: Rule, signal?: AbortSignal) => get<Metrics>('metrics', ruleParams(rule), signal),
+  horizonCurve: (match: Match, signal?: AbortSignal) => get<HorizonRow[]>('horizon-curve', { match }, signal),
+  evolution: (day: string, signal?: AbortSignal) => get<Evolution>('evolution', { day }, signal),
 }

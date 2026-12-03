@@ -28,6 +28,7 @@ app = FastAPI(title="Windcast API", version="1.0.0")
 app.add_middleware(GZipMiddleware, minimum_size=1000)
 
 Mode = Literal["horizon", "dayahead"]
+Match = Literal["point", "hourly"]
 
 
 @lru_cache(maxsize=1)
@@ -49,6 +50,28 @@ def parse_cutoff(value: str) -> time:
 
 def eval_window() -> tuple[datetime, datetime]:
     return local_day_start(EVAL_START), local_day_start(EVAL_END + timedelta(days=1))
+
+
+def rule_key(mode: str, horizon: float, cutoff: time) -> tuple[str, float, time]:
+    """Drop the setting the mode ignores, so equivalent rules share a cache entry."""
+    return (mode, 0.0, cutoff) if mode == "dayahead" else (mode, horizon, time(0))
+
+
+# The data is a fixed snapshot, so January-wide results depend only on the rule.
+# Cache them instead of recomputing on every request (the slider fires many).
+@lru_cache(maxsize=256)
+def _eval_pairs(mode: str, horizon: float, cutoff: time, match: str) -> list[an.Pair]:
+    return an.select_forecasts(dataset(), *eval_window(), mode, horizon, cutoff, match)
+
+
+@lru_cache(maxsize=256)
+def _eval_stats(mode: str, horizon: float, cutoff: time, match: str) -> dict:
+    return an.error_stats(*an._arrays(_eval_pairs(mode, horizon, cutoff, match)))
+
+
+@lru_cache(maxsize=256)
+def _evaluate(mode: str, horizon: float, cutoff: time, match: str) -> dict:
+    return an.evaluate(_eval_pairs(mode, horizon, cutoff, match))
 
 
 @app.get("/api/health")
@@ -78,6 +101,7 @@ def series(
     mode: Mode = "dayahead",
     horizon: float = Query(4, ge=0, le=an.MAX_HORIZON_H),
     cutoff: str = "10:00",
+    match: Match = "point",
 ) -> dict:
     """Actuals plus the forecast that was available at decision time."""
     if end < start:
@@ -87,12 +111,11 @@ def series(
     ds = dataset()
     cutoff_t = parse_cutoff(cutoff)
     lo, hi = local_day_start(start), local_day_start(end + timedelta(days=1))
-    pairs = an.select_forecasts(ds, lo, hi, mode, horizon, cutoff_t)
+    pairs = an.select_forecasts(ds, lo, hi, mode, horizon, cutoff_t, match)
 
     # Uncertainty band from the error distribution over the whole evaluation
-    # month for the same selection rule (in-sample; see README).
-    f, a = an._arrays(an.select_forecasts(ds, *eval_window(), mode, horizon, cutoff_t))
-    stats = an.error_stats(f, a)
+    # month for the same selection rule (in-sample; see README). Cached.
+    stats = _eval_stats(*rule_key(mode, horizon, cutoff_t), match)
 
     return {
         "actuals": [
@@ -119,22 +142,21 @@ def metrics(
     mode: Mode = "dayahead",
     horizon: float = Query(4, ge=0, le=an.MAX_HORIZON_H),
     cutoff: str = "10:00",
+    match: Match = "point",
 ) -> dict:
     """Error statistics over the full evaluation window for one selection rule."""
-    ds = dataset()
-    pairs = an.select_forecasts(ds, *eval_window(), mode, horizon, parse_cutoff(cutoff))
-    return an.evaluate(pairs)
+    return _evaluate(*rule_key(mode, horizon, parse_cutoff(cutoff)), match)
 
 
 @app.get("/api/horizon-curve")
-def horizon_curve() -> list[dict]:
-    return _horizon_curve()
+def horizon_curve(match: Match = "point") -> list[dict]:
+    return _horizon_curve(match)
 
 
-@lru_cache(maxsize=1)
-def _horizon_curve() -> list[dict]:
+@lru_cache(maxsize=2)
+def _horizon_curve(match: str) -> list[dict]:
     horizons = [0, 1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 30, 36, 42, 48]
-    return an.horizon_curve(dataset(), *eval_window(), horizons)
+    return an.horizon_curve(dataset(), *eval_window(), horizons, match)
 
 
 @app.get("/api/evolution")

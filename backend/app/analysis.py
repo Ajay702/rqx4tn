@@ -24,6 +24,11 @@ import numpy as np
 UTC = timezone.utc
 LONDON = ZoneInfo("Europe/London")
 MAX_HORIZON_H = 72
+HALF_HOUR = timedelta(minutes=30)
+# How a forecast hour T is matched to the half-hourly actuals:
+#   "point"  – actual at T only (the :30 half-hour is unused)
+#   "hourly" – mean of the half-hours starting T and T+30 min (needs both)
+MATCHES = ("point", "hourly")
 
 
 def parse_ts(s: str) -> datetime:
@@ -65,6 +70,15 @@ class Dataset:
     def target_range(self) -> tuple[datetime, datetime]:
         times = sorted(self.actuals)
         return times[0], times[-1]
+
+    def actual_for(self, target: datetime, match: str = "point") -> float | None:
+        """Actual output to score the forecast for hour ``target`` against."""
+        if match == "point":
+            return self.actuals.get(target)
+        if match == "hourly":
+            a, b = self.actuals.get(target), self.actuals.get(target + HALF_HOUR)
+            return None if a is None or b is None else (a + b) / 2
+        raise ValueError(f"unknown match {match!r}")
 
 
 def latest_before(ds: Dataset, target: datetime, cutoff: datetime) -> tuple[datetime, float] | None:
@@ -108,13 +122,14 @@ def select_forecasts(
     mode: str = "horizon",
     horizon_h: float = 4,
     cutoff_local: time = time(10, 0),
+    match: str = "point",
 ) -> list[Pair]:
     pairs = []
     for target in sorted(t for t in ds.forecasts if start <= t < end):
         cutoff = decision_cutoff(target, mode, horizon_h, cutoff_local)
         hit = latest_before(ds, target, cutoff)
         if hit is not None:
-            pairs.append(Pair(target, hit[0], hit[1], ds.actuals.get(target)))
+            pairs.append(Pair(target, hit[0], hit[1], ds.actual_for(target, match)))
     return pairs
 
 
@@ -125,7 +140,10 @@ def error_stats(forecast: np.ndarray, actual: np.ndarray) -> dict:
     err = forecast - actual
     abs_err = np.abs(err)
     mean_actual = float(actual.mean())
-    corr = float(np.corrcoef(forecast, actual)[0, 1]) if len(forecast) > 1 else None
+    corr = None
+    # corrcoef is NaN when either side is constant; NaN is not valid JSON.
+    if len(forecast) > 1 and forecast.std() > 0 and actual.std() > 0:
+        corr = float(np.corrcoef(forecast, actual)[0, 1])
     return {
         "n": int(len(err)),
         "mae": float(abs_err.mean()),
@@ -187,10 +205,12 @@ def evaluate(pairs: list[Pair]) -> dict:
     }
 
 
-def horizon_curve(ds: Dataset, start: datetime, end: datetime, horizons: list[float]) -> list[dict]:
+def horizon_curve(
+    ds: Dataset, start: datetime, end: datetime, horizons: list[float], match: str = "point"
+) -> list[dict]:
     out = []
     for h in horizons:
-        f, a = _arrays(select_forecasts(ds, start, end, "horizon", h))
+        f, a = _arrays(select_forecasts(ds, start, end, "horizon", h, match=match))
         s = error_stats(f, a)
         out.append({"horizonH": h, **{k: s.get(k) for k in ("n", "mae", "rmse", "bias", "p90Ae")}})
     return out

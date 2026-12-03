@@ -39,7 +39,10 @@ picks the latest run a buyer could have seen:
 - **Fixed lead time:** latest run published at or before `T − h` (h = 0–48 h).
 
 Rows where `startTime < publishTime` are hindcasts, so they are dropped. Forecasts are hourly and
-actuals are half-hourly, so errors are computed on matching start times only. The
+actuals are half-hourly. By default each forecast hour T is scored against the actual at T; the
+"Score against" control (`match=hourly` in the API) scores it against the mean of the T and T+30 min
+half-hours instead, so no actuals go unused. For January the two agree closely (MAE 2.00 vs 2.01 GW,
+bias +1.73 GW either way), so the findings don't depend on this choice. The
 evaluation window is delivery days 2 Jan – 1 Feb 2026, which are the deliveries
 for decisions made in January. The P10–P90 band uses January's own errors, so it
 is in-sample. In production you'd fit it on a trailing window.
@@ -68,7 +71,7 @@ React (Vite, TS, Recharts)  ──fetch /api/*──▶  FastAPI (Python)  ─�
 | `backend/app/analysis.py` | Forecast selection rules and error statistics (pure functions) |
 | `backend/app/main.py` | FastAPI routes: `/api/meta`, `/series`, `/metrics`, `/horizon-curve`, `/evolution` |
 | `backend/data/` | Committed January 2026 data snapshot |
-| `backend/tests/` | pytest unit tests for selection rules and statistics |
+| `backend/tests/` | pytest unit tests (selection rules, statistics) and API tests (validation, caching, strict JSON) |
 | `scripts/fetch_data.py` | Downloads the snapshot from Elexon |
 | `frontend/src/App.tsx` | Dashboard layout, controls and data fetching |
 | `frontend/src/charts.tsx` | Recharts components |

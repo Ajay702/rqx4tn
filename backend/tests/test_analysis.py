@@ -74,3 +74,16 @@ def test_evaluate_groups_by_local_hour(ds):
     res = an.evaluate(pairs)
     assert [h["hour"] for h in res["byHour"]] == [12, 13]
     assert sum(b["count"] for b in res["histogram"]) == 2
+
+
+def test_hourly_match_averages_both_half_hours(ds):
+    window = (ts("2026-01-10T00:00:00"), ts("2026-01-11T00:00:00"))
+    pairs = an.select_forecasts(ds, *window, mode="horizon", horizon_h=2, match="hourly")
+    # 12:00 -> mean(1000, 1100); 13:00 has no 13:30 actual, so it can't be scored.
+    assert [(p.forecast, p.actual) for p in pairs] == [(1050, 1050), (1300, None)]
+
+
+def test_error_stats_constant_series_has_no_nan():
+    # corrcoef of a constant series is NaN, which would break JSON encoding.
+    s = an.error_stats(np.array([110.0, 90.0]), np.array([100.0, 100.0]))
+    assert s["correlation"] is None
